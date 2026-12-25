@@ -1,0 +1,7 @@
+.build/
+dist/
+renders/
+release/
+.DS_Store
+__pycache__/
+*.swp

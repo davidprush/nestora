@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>Nestora</string>
+	<key>CFBundleExecutable</key><string>Nestora</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>app.nestora.Nestora</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Nestora</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleDocumentTypes</key>
+	<array><dict>
+		<key>CFBundleTypeName</key><string>Folder</string>
+		<key>CFBundleTypeRole</key><string>Viewer</string>
+		<key>LSHandlerRank</key><string>None</string>
+		<key>LSItemContentTypes</key><array><string>public.folder</string></array>
+	</dict></array>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>MIT License. Includes work from Dirlume, copyright (c) 2026 Dirlume contributors.</string>
+	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+	<key>NSLocalNetworkUsageDescription</key><string>Only if you add a model server on your own network, Nestora connects to it. It never contacts the internet.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>Nestora reads the folder you choose and suggests changes.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Nestora reads the folder you choose and suggests changes.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>Nestora reads the folder you choose and suggests changes.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>Nestora reads the folder you choose and suggests changes.</string>
+</dict>
+</plist>
