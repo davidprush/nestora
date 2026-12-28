@@ -309,7 +309,9 @@ struct Commands {
     func apply() throws -> Int32 {
         guard let m = a["mode"], ["in-place", "copy"].contains(m) else { throw UsageError(text: "Choose --mode copy --dest NEW-FOLDER, or --mode in-place.") }
         if m == "copy", a["dest"] == nil { throw UsageError(text: "--mode copy needs --dest NEW-FOLDER.") }
-        let w = try workspace(), p = try pick(w, a["proposal"]), by = w.tree!.byID, ch = p.targets.filter { !by[$0.key]!.rel.same($0.value) }
+        let w = try workspace()
+        if let cp = a["conflict"] { w.conflictPolicy = ConflictPolicy.parse(cp) }
+        let p = try pick(w, a["proposal"]), by = w.tree!.byID, ch = p.targets.filter { !by[$0.key]!.rel.same($0.value) }
         for (k, v) in ch.sorted(by: { cpLess($0.value, $1.value) }).prefix(limit) { print("  \(by[k]!.rel)  ->  \(v)") }
         print("\(p.label): \(ch.count) of \(p.targets.count) files change.")
         if a.on("dry-run") { _ = try Apply.check(w.tree!, p); print("Dry run passed. Nothing moved."); return 0 }

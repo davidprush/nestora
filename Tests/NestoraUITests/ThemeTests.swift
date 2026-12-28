@@ -46,6 +46,6 @@ import SwiftUI
         XCTAssertEqual(Palette.dark.veil, 0.45); XCTAssertEqual(Palette.light.veil, 0.42)
     }
     func testTheTabNamesInTheNewLooks() {
-        XCTAssertEqual(Tab.allCases.map(\.title), ["Actions", "3D", "Graph", "Details", "Compare", "Dry run", "Strategies", "Insights", "Search", "Log", "Checks", "Naming", "Deep scan", "Settings"])
+        XCTAssertEqual(Tab.allCases.map(\.title), ["Organize", "Explore", "Dedupe & Clean", "Rules & Watch", "AI & Budgets", "System"])
     }
 }

@@ -31,6 +31,14 @@ public final class Settings: @unchecked Sendable {
         "protect": ["markers": [], "projects": true, "vaults": true, "bundles": true],
         "sbpara": ["path": "", "staging": "", "remote": "", "allow_ssh": false, "timeout": 300],
         "watch": false,
+        "watch_debounce_s": 15.0,
+        "conflict_policy": "prompt",
+        "ai": [
+            "per_run_tokens": 15000, "daily_tokens": 100000, "per_run_calls": 50, "daily_calls": 300,
+            "cache_enabled": true, "confidence_threshold": 0.85, "min_review_confidence": 0.60,
+            "auto_apply_above_threshold": false, "payload_scope": "name_meta", "excerpt_cap": 0,
+            "stage1_model": "", "stage2_model": ""
+        ],
     ]
     private let lock = NSLock()
     private var store: JSON

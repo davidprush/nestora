@@ -1,7 +1,7 @@
-// Identical files: matched by size, then both ends, then the full SHA-256. The kept copy is chosen by fixed rules.
+// Identical files: matched by size, then bounded-parallel 64 KB head+tail, then bounded-parallel full SHA-256 with persistent cache.
 import Foundation
 
-public struct IdenticalGroup {
+public struct IdenticalGroup: Sendable {
     public var id: String, sha256: String, size: Int, members: [String], keeper: String, reason: String, project: [String], reportOnly: Bool
     public var extras: [String] { members.filter { $0 != keeper && !project.contains($0) } }
     public var reclaim: Int { size * extras.count }
@@ -11,9 +11,53 @@ public struct IdenticalGroup {
     }
 }
 
+/// Persistent SQLite hash cache keyed by path, size and modification time. Kept outside the scanned folder.
+public final class IdenticalHashCache: @unchecked Sendable {
+    private let db: Database
+    private let lock = NSLock()
+    public init(_ path: String) throws {
+        db = try Database(path)
+        FS.chmod(path, 0o600)
+        try db.run("CREATE TABLE IF NOT EXISTS hashes (k TEXT PRIMARY KEY, head_tail TEXT, sha256 TEXT, used REAL)")
+    }
+    private func key(_ root: String, _ e: Identical.Entry) -> String {
+        Hash.sha256("id1\0\(root)/\(e.rel)\0\(e.size)\0\(e.mtimeNs)")
+    }
+    public func headTail(_ root: String, _ e: Identical.Entry) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let r = try? db.run("SELECT head_tail FROM hashes WHERE k = ? AND head_tail != ''", [.text(key(root, e))]).first else { return nil }
+        return r[0].string
+    }
+    public func sha256(_ root: String, _ e: Identical.Entry) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let r = try? db.run("SELECT sha256 FROM hashes WHERE k = ? AND sha256 != ''", [.text(key(root, e))]).first else { return nil }
+        return r[0].string
+    }
+    public func put(_ root: String, headTails: [(Identical.Entry, String)], shas: [(Identical.Entry, String)]) {
+        guard !headTails.isEmpty || !shas.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        let now = Date().timeIntervalSince1970
+        try? db.transaction {
+            for (e, ht) in headTails {
+                let k = key(root, e)
+                try db.run("INSERT INTO hashes (k, head_tail, sha256, used) VALUES (?, ?, '', ?) ON CONFLICT(k) DO UPDATE SET head_tail = excluded.head_tail, used = excluded.used", [.text(k), .text(ht), .real(now)])
+            }
+            for (e, s) in shas {
+                let k = key(root, e)
+                try db.run("INSERT INTO hashes (k, head_tail, sha256, used) VALUES (?, '', ?, ?) ON CONFLICT(k) DO UPDATE SET sha256 = excluded.sha256, used = excluded.used", [.text(k), .text(s), .real(now)])
+            }
+        }
+    }
+}
+
 public enum Identical {
     static let prefilter = 64 * 1024
-    public struct Entry { var rel: String, name: String, parent: String, size: Int, mtimeNs: Int, project = "", copies = false }
+    public struct Entry: Sendable {
+        public var rel: String, name: String, parent: String, size: Int, mtimeNs: Int, project = "", copies = false
+        public init(rel: String, name: String, parent: String, size: Int, mtimeNs: Int, project: String = "", copies: Bool = false) {
+            self.rel = rel; self.name = name; self.parent = parent; self.size = size; self.mtimeNs = mtimeNs; self.project = project; self.copies = copies
+        }
+    }
     struct Key: Comparable {
         let parts: [Int], mtime: Int, path: String
         static func < (a: Key, b: Key) -> Bool {
@@ -47,13 +91,59 @@ public enum Identical {
         return h.hex()
     }
 
-    public struct Result {
+    public struct Result: Sendable {
         public var groups: [IdenticalGroup] = [], counts: [String: Int] = [:], zeroByte: [String] = []
         public var totals: [String: Int] {
             let active = groups.filter { !$0.reportOnly }
             return counts.merging(["groups": active.count, "extras": active.reduce(0) { $0 + $1.extras.count }, "bytes": active.reduce(0) { $0 + $1.reclaim },
                                    "report_only": groups.count - active.count, "files": groups.reduce(0) { $0 + $1.members.count }]) { a, _ in a }
         }
+    }
+
+    private final class AtomicIndex: @unchecked Sendable {
+        private let lock = NSLock()
+        private var i = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; let v = i; i += 1; return v }
+    }
+
+    private final class BoxedMap<V>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [V?]
+        init(_ n: Int) { values = Array(repeating: nil, count: n) }
+        func set(_ i: Int, _ v: V) { lock.lock(); values[i] = v; lock.unlock() }
+        func get(_ i: Int) -> V? { lock.lock(); defer { lock.unlock() }; return values[i] }
+    }
+
+    private static func boundedMap<T: Sendable, V: Sendable>(_ items: [T], workers: Int, op: Operation?, _ work: @escaping @Sendable (T) -> V?) throws -> [V?] {
+        guard !items.isEmpty else { return [] }
+        let cap = max(1, min(workers, items.count))
+        if cap == 1 || items.count <= 2 {
+            var out: [V?] = []
+            out.reserveCapacity(items.count)
+            for item in items {
+                try op?.check()
+                out.append(work(item))
+            }
+            return out
+        }
+        let next = AtomicIndex()
+        let out = BoxedMap<V>(items.count)
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "nestora.identical.workers", qos: .userInitiated, attributes: .concurrent)
+        for _ in 0..<cap {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                while !(op?.cancelled ?? false) {
+                    let idx = next.next()
+                    if idx >= items.count { break }
+                    if let v = work(items[idx]) { out.set(idx, v) }
+                }
+            }
+        }
+        group.wait()
+        try op?.check()
+        return (0..<items.count).map { out.get($0) }
     }
 
     static func walk(_ root: String, only: [String], depth: Int, copies: String, units: Set<String>, op: Operation?) throws -> ([Entry], [String: Int], [String]) {
@@ -92,30 +182,88 @@ public enum Identical {
         return (out, counts, zero)
     }
 
-    static func find(_ root: String, _ entries: [Entry], shaOf: (Entry) throws -> String, op: Operation?) throws -> [IdenticalGroup] {
+    public static func defaultWorkers(_ requested: Int = 0) -> Int {
+        requested > 0 ? requested : max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
+    }
+
+    static func find(_ root: String, _ entries: [Entry], shaOf: (@Sendable (Entry) throws -> String)? = nil, cache: IdenticalHashCache? = nil, workers: Int = 0, stats: inout [String: Int], op: Operation?) throws -> [IdenticalGroup] {
+        let cap = defaultWorkers(workers)
+        let sizeBuckets = Dictionary(grouping: entries.filter { $0.size > 0 }, by: \.size).filter { $0.value.count > 1 }
+        let stage1Candidates = sizeBuckets.values.flatMap { $0 }
+        stats["stage1_in"] = entries.count
+        stats["stage1_out"] = stage1Candidates.count
+
+        // Stage 2: bounded-parallel 64 KB head+tail prefilter with cache
+        var htHits = 0
+        var htTodo: [Entry] = []
+        var htMap: [String: String] = [:]
+        for e in stage1Candidates {
+            if let cached = cache?.headTail(root, e) {
+                htMap[e.rel] = cached; htHits += 1
+            } else {
+                htTodo.append(e)
+            }
+        }
+        let computedHT = try boundedMap(htTodo, workers: cap, op: op) { e -> (Entry, String)? in
+            guard let h = headTail(root + "/" + e.rel, e.size) else { return nil }
+            return (e, h)
+        }.compactMap { $0 }
+        for (e, h) in computedHT { htMap[e.rel] = h }
+
+        var preBuckets: [String: [Entry]] = [:]
+        for e in stage1Candidates {
+            if let h = htMap[e.rel] { preBuckets["\(e.size):\(h)", default: []].append(e) }
+        }
+        let stage2Candidates = preBuckets.values.filter { $0.count > 1 }.flatMap { $0 }
+        stats["stage2_out"] = stage2Candidates.count
+
+        // Stage 3: bounded-parallel full SHA-256 with cache
+        let hashFn: @Sendable (Entry) throws -> String = shaOf ?? { try Hash.file(root + "/" + $0.rel) }
+        var shaHits = 0
+        var shaTodo: [Entry] = []
+        var shaMap: [String: String] = [:]
+        for e in stage2Candidates {
+            if shaOf == nil, let cached = cache?.sha256(root, e) {
+                shaMap[e.rel] = cached; shaHits += 1
+            } else {
+                shaTodo.append(e)
+            }
+        }
+        let computedSHA = try boundedMap(shaTodo, workers: cap, op: op) { e -> (Entry, String)? in
+            guard let d = try? hashFn(e) else { return nil }
+            return (e, d)
+        }.compactMap { $0 }
+        for (e, d) in computedSHA { shaMap[e.rel] = d }
+
+        if shaOf == nil {
+            cache?.put(root, headTails: computedHT, shas: computedSHA)
+        }
+        stats["cache_hits"] = htHits + shaHits
+        stats["cache_misses"] = computedHT.count + computedSHA.count
+
         var groups: [IdenticalGroup] = []
-        for (size, same) in Dictionary(grouping: entries.filter { $0.size > 0 }, by: \.size) where same.count > 1 {
-            var pre: [String: [Entry]] = [:]
-            for e in same { try op?.check(); if let k = headTail(root + "/" + e.rel, size) { pre[k, default: []].append(e) } }
-            for cand in pre.values where cand.count > 1 {
-                var full: [String: [Entry]] = [:]
-                for e in cand { try op?.check(); if let d = try? shaOf(e) { full[d, default: []].append(e) } }
-                for (digest, ms) in full where ms.count > 1 {
-                    let members = ms.sorted { cpLess($0.rel, $1.rel) }
-                    let (keep, why) = chooseKeeper(members), proj = members.filter { !$0.project.isEmpty }.map(\.rel)
-                    groups.append(IdenticalGroup(id: "g" + digest.cprefix(12), sha256: digest, size: size, members: members.map(\.rel), keeper: keep.rel,
-                                                 reason: why, project: proj, reportOnly: proj.count == members.count))
-                }
+        for cand in preBuckets.values where cand.count > 1 {
+            var full: [String: [Entry]] = [:]
+            for e in cand { if let d = shaMap[e.rel] { full[d, default: []].append(e) } }
+            for (digest, ms) in full where ms.count > 1 {
+                let members = ms.sorted { cpLess($0.rel, $1.rel) }
+                let (keep, why) = chooseKeeper(members), proj = members.filter { !$0.project.isEmpty }.map(\.rel)
+                groups.append(IdenticalGroup(id: "g" + digest.cprefix(12), sha256: digest, size: members[0].size, members: members.map(\.rel), keeper: keep.rel,
+                                             reason: why, project: proj, reportOnly: proj.count == members.count))
             }
         }
         return groups.sorted { $0.reclaim != $1.reclaim ? $0.reclaim > $1.reclaim : cpLess($0.keeper.lowercased(), $1.keeper.lowercased()) }
     }
-    public static func scan(_ root: String, only: [String] = [], depth: Int = 0, copies: String = "_Duplicates", shaOf: ((Entry) throws -> String)? = nil,
-                     units: Set<String>? = nil, op: Operation? = nil) throws -> Result {
+
+    public static func scan(_ root: String, only: [String] = [], depth: Int = 0, copies: String = "_Duplicates", shaOf: (@Sendable (Entry) throws -> String)? = nil,
+                     units: Set<String>? = nil, cachePath: String? = nil, useCache: Bool = true, workers: Int = 0, op: Operation? = nil) throws -> Result {
         let us = units ?? Set(Projects.detectUnits(root).map(\.rel))
-        let (es, counts, zero) = try walk(root, only: only, depth: depth, copies: copies, units: us, op: op)
-        return Result(groups: try find(root, es, shaOf: shaOf ?? { try Hash.file(root + "/" + $0.rel) }, op: op), counts: counts, zeroByte: zero)
+        var (es, counts, zero) = try walk(root, only: only, depth: depth, copies: copies, units: us, op: op)
+        let cache = (useCache && shaOf == nil) ? try? IdenticalHashCache(cachePath ?? AppPaths.cache + "/identical-hash.sqlite") : nil
+        let groups = try find(root, es, shaOf: shaOf, cache: cache, workers: workers, stats: &counts, op: op)
+        return Result(groups: groups, counts: counts, zeroByte: zero)
     }
+
     static func saveIndex(_ root: String, _ res: Result, only: [String], depth: Int) throws {
         let p = root + "/\(stateDir)/identical/index.json"
         try FS.mkdirs(p.parentRel, mode: 0o700)

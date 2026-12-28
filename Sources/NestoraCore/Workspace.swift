@@ -8,8 +8,13 @@ public final class Workspace: @unchecked Sendable {
     public let root: String, settings: Settings, log: ActivityLog
     public var tree: Tree?, facts: [String: Facts] = [:], ruleFacts: [String: Facts] = [:], modelFacts: [String: Facts] = [:]
     public var strategies: [Strategy] = [], proposals: [Proposal] = [], selected: String?, plan: ReviewPlan?, rules: [UserRule] = [], algorithm = "hybrid", notes: [String] = []
+    public let aiBudget: AIBudgetManager
+    public let aiCache: AIResultCache?
+    public var conflictPolicy: ConflictPolicy { get { ConflictPolicy.parse(settings["conflict_policy"].text) } set { settings.set("conflict_policy", .string(newValue.rawValue)) } }
     public init(_ root: String, settings: Settings = Settings(), log: ActivityLog = ActivityLog()) throws {
         self.root = try PathCheck.check(root, .root, mustExist: true); self.settings = settings; self.log = log
+        self.aiBudget = AIBudgetManager(config: AIBudgetConfig.from(settings))
+        self.aiCache = try? AIResultCache()
         rules = settings["rules"].arr.compactMap { try? UserRule(json: $0) }
         algorithm = settings["algorithm"].str ?? "hybrid"
     }
@@ -41,7 +46,8 @@ public final class Workspace: @unchecked Sendable {
         let t = try need(), m = try model(op)
         defer { m.finish() }
         op.begin("Asking the local model", t.files.count)
-        let (f, e) = try Assistant.enrich(m, t.files, ruleFacts, batch: settings["llm.batch"].int ?? 12, op: op)
+        aiBudget.config = AIBudgetConfig.from(settings); aiBudget.beginRun()
+        let (f, e) = try Assistant.enrich(m, t.files, ruleFacts, batch: settings["llm.batch"].int ?? 12, budget: aiBudget, cache: aiCache, strategy: algorithm, op: op)
         modelFacts = f
         setAlgorithm(algorithm)
         return e
@@ -56,7 +62,8 @@ public final class Workspace: @unchecked Sendable {
         let t = try need(), m = try model(op)
         defer { m.finish() }
         op.begin("Asking for names", t.files.count)
-        let (n, e) = try Assistant.nameStems(m, t.files, &facts, batch: settings["llm.batch"].int ?? 12, op: op)
+        aiBudget.config = AIBudgetConfig.from(settings); aiBudget.beginRun()
+        let (n, e) = try Assistant.nameStems(m, t.files, &facts, batch: settings["llm.batch"].int ?? 12, budget: aiBudget, cache: aiCache, op: op)
         notes = e
         return n
     }
@@ -103,12 +110,12 @@ public final class Workspace: @unchecked Sendable {
         let m = try model(op)
         defer { m.finish() }
         var n = 0
-        for (path, name) in try Assistant.folderNames(m, proposals[i]).sorted(by: { $0.key.filter { $0 == "/" }.count > $1.key.filter { $0 == "/" }.count }) where name != path.baseName { if (try? proposals[i].renameFolder(path, name)) != nil { n += 1 } }
+        for (path, name) in try Assistant.folderNames(m, proposals[i], budget: aiBudget).sorted(by: { $0.key.filter { $0 == "/" }.count > $1.key.filter { $0 == "/" }.count }) where name != path.baseName { if (try? proposals[i].renameFolder(path, name)) != nil { n += 1 } }
         return n
     }
     /// A full reorganisation goes to a separate copy unless you choose to change the folder itself.
     public func apply(_ p: Proposal, copyTo dest: String?, op: Operation = Operation("apply")) throws -> String {
-        let t = try need(), j = try dest.map { try Apply.copyTree(t, p, dest: $0, op: op) } ?? Apply.inPlace(t, p, op: op)
+        let t = try need(), j = try dest.map { try Apply.copyTree(t, p, dest: $0, op: op) } ?? Apply.inPlace(t, p, conflictPolicy: conflictPolicy, op: op)
         log.add(.done, "Applied \(p.label)\(dest == nil ? "" : " to a copy").")
         if dest == nil { try scan() }
         return j

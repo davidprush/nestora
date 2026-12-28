@@ -30,7 +30,7 @@ public struct ScanConfig {
     public static let defaultSkipDirs = [".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", ".next", "dist", "build", "target", ".idea", ".vscode", ".dirlume", ".Trash", ".cache", "_Sensitive_Data", "_Duplicates", ".obsidian"]
     static let ownDirs = [stateDir, "_Duplicates", "_Sensitive_Data"]
     public var skipDirs = defaultSkipDirs, skipFiles = [".DS_Store", "Thumbs.db", "desktop.ini", "*.dirlume.json"]
-    public var includeHidden = false, maxFiles: Int?, extract = true, ocr = false, ignore: [String] = [], useCache = true, includeOwn = false
+    public var includeHidden = false, maxFiles: Int?, extract = true, ocr = false, ignore: [String] = [], useCache = true, includeOwn = false, workers = 0
     public init() {}
     public init(settings s: Settings) {
         includeHidden = s["scan.include_hidden"].flag ?? false
@@ -38,6 +38,7 @@ public struct ScanConfig {
         ocr = s["scan.ocr"].flag ?? false
         maxFiles = s["scan.max_files"].int
         useCache = s["scan.cache"].flag ?? true
+        workers = s["scan.workers"].int ?? 0
         ignore = s["scan.ignore"].strings
     }
     func skipDir(_ n: String) -> Bool {
@@ -123,17 +124,30 @@ public enum Scanner {
             op.begin("Reading text", tree.files.count)
             op.done = tree.files.count - todo.count
             let nodes = tree.files, results = Results(todo.count)
-            DispatchQueue.concurrentPerform(iterations: todo.count) { k in
-                if op.cancelled { return }
-                let f = nodes[todo[k]]
-                #if canImport(ObjectiveC)
-                let r = autoreleasepool { Extract.extract(root + "/" + f.rel, ext: f.ext, size: f.size, ocr: cfg.ocr) }
-                #else
-                let r = Extract.extract(root + "/" + f.rel, ext: f.ext, size: f.size, ocr: cfg.ocr)
-                #endif
-                results.set(k, r)
-                op.step(f.rel)
+            let maxWorkers = cfg.workers > 0 ? cfg.workers : max(2, min(6, ProcessInfo.processInfo.activeProcessorCount))
+            let workerCount = max(1, min(maxWorkers, todo.count))
+            let nextIndex = AtomicCounter()
+            let group = DispatchGroup()
+            let workQueue = DispatchQueue(label: "nestora.scanner.extract", qos: .userInitiated, attributes: .concurrent)
+            for _ in 0..<workerCount {
+                group.enter()
+                workQueue.async {
+                    defer { group.leave() }
+                    while !op.cancelled {
+                        let k = nextIndex.next()
+                        if k >= todo.count { break }
+                        let f = nodes[todo[k]]
+                        #if canImport(ObjectiveC)
+                        let r = autoreleasepool { Extract.extract(root + "/" + f.rel, ext: f.ext, size: f.size, ocr: cfg.ocr) }
+                        #else
+                        let r = Extract.extract(root + "/" + f.rel, ext: f.ext, size: f.size, ocr: cfg.ocr)
+                        #endif
+                        results.set(k, r)
+                        op.step(f.rel)
+                    }
+                }
             }
+            group.wait()
             try op.check()
             for (k, i) in todo.enumerated() {
                 guard let r = results.get(k) else { continue }
@@ -157,6 +171,14 @@ public enum Scanner {
                       "reused": Double(reused), "cached": Double(cached), "extracted": Double(extracted), "blocked": Double(blocked), "symlinks": Double(links),
                       "ignored": Double(ignored), "placeholders": Double(placeholders), "icloud_stubs": Double(stubs)]
         return tree
+    }
+    public static func defaultWorkerCap(_ requested: Int = 0) -> Int {
+        requested > 0 ? requested : max(2, min(6, ProcessInfo.processInfo.activeProcessorCount))
+    }
+    private final class AtomicCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; let v = value; value += 1; return v }
     }
     private final class Results: @unchecked Sendable {
         private let lock = NSLock()

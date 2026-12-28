@@ -31,7 +31,7 @@ struct StrategiesTab: View {
 struct InsightsTab: View {
     @Environment(\.pal) private var p
     @ObservedObject var m: AppModel
-    func find(_ q: String) { m.query = q; m.search(); m.tab = .search }
+    func find(_ q: String) { m.query = q; m.search(); m.selectTab(.explore, sub: 2) }
     var body: some View {
         if let s = m.snap.stats, let t = m.snap.tree {
             let id = m.plan?.report["identical"]["totals"] ?? [:], extra = id["extras"].int ?? 0

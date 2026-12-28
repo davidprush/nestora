@@ -198,7 +198,7 @@ struct DryRunTab: View {
                     VStack(alignment: .leading, spacing: 8) {
                         VStack(spacing: 0) { Choice("In place", !m.copyMode, "can be undone", round: true) { m.copyMode = false }; Choice("Build a separate copy", m.copyMode, "original untouched", round: true) { m.copyMode = true } }
                         Para("A journal entry is saved before each move. An error or cancel rolls everything back.")
-                        Flex.across(spacing: 8) { Btn("Cancel", "", .focus, wide: true) { m.dry = nil; m.dryHash = ""; m.tab = .actions }.keyboardShortcut(.defaultAction).flex(1); Btn("Apply \(list.count) changes now", "", .warn, wide: true) { m.apply() }.disabled(d == nil || !m.idle).flex(1.4) }.frame(height: 30)
+                        Flex.across(spacing: 8) { Btn("Cancel", "", .focus, wide: true) { m.dry = nil; m.dryHash = ""; m.selectTab(.organize, sub: 0) }.keyboardShortcut(.defaultAction).flex(1); Btn("Apply \(list.count) changes now", "", .warn, wide: true) { m.apply() }.disabled(d == nil || !m.idle).flex(1.4) }.frame(height: 30)
                     }
                 }.fixed(222)
             }.fixed(358)

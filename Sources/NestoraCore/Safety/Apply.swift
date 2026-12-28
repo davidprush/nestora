@@ -231,13 +231,38 @@ public enum Apply {
         if Set(out.map { $0.dst.lowercased() }).count != out.count { throw NestoraError(.safety, "Two files share one target. Resolve collisions first.") }
         return out
     }
-    static func inPlace(_ tree: Tree, _ prop: Proposal, op: Operation? = nil) throws -> String {
-        let root = tree.root, ops = try plan(tree, prop).filter { $0.src != $0.dst }
+    public static func applyWithConflictPolicy(_ rootIn: String, _ pairs: [MovePair], policy: ConflictPolicy, label: String, op: Operation? = nil) throws -> (journal: String, resolution: ConflictResolution) {
+        let root = FS.resolve(rootIn)
+        let resolved = ConflictResolver.resolve(root: root, pairs: pairs, policy: policy)
+        if !resolved.prompts.isEmpty {
+            let first = resolved.prompts[0]
+            throw NestoraError(.safety, "Refusing to overwrite \(first.dst) (conflict policy: prompt)")
+        }
+        let allMoves = resolved.superseded + resolved.pairs
+        if allMoves.isEmpty {
+            let (j, _) = try start(root, mode: "in-place", label: label, ops: 0, extra: ["conflict_policy": .string(policy.rawValue), "skipped": .int(resolved.skipped.count)])
+            return (try finish(root, j) { ["skipped": .int(resolved.skipped.count)] }, resolved)
+        }
+        try guardLocked(root, allMoves)
+        for (s, _) in allMoves { try requireSource(root, s) }
+        let journal = try staged(root, allMoves, label: label, op: op, cleanup: true)
+        return (journal, resolved)
+    }
+
+    static func inPlace(_ tree: Tree, _ prop: Proposal, conflictPolicy: ConflictPolicy = .prompt, op: Operation? = nil) throws -> String {
+        let root = tree.root, rawOps = try plan(tree, prop).filter { $0.src != $0.dst }
+        let resolved = ConflictResolver.resolve(root: root, pairs: rawOps, policy: conflictPolicy)
+        if !resolved.prompts.isEmpty {
+            throw NestoraError(.safety, "Refusing to overwrite \(resolved.prompts[0].dst)")
+        }
+        let ops = resolved.superseded + resolved.pairs
         let by = Dictionary(tree.files.map { ($0.rel, $0) }, uniquingKeysWith: { a, _ in a })
         let check: (String) throws -> Void = { rel in
             guard let s = FS.lstat(try inside(root, rel)) else { throw NestoraError(.changed, "Source vanished since the scan: \(rel). Scan again.") }
             guard s.isFile else { throw NestoraError(.changed, "\(rel) is no longer a regular file. Scan again.") }
-            guard let f = by[rel], s.size == f.size, f.mtimeNs == 0 || s.mtimeNs == f.mtimeNs else { throw NestoraError(.changed, "\(rel) was modified since the scan. Scan again.") }
+            if let f = by[rel] {
+                guard s.size == f.size, f.mtimeNs == 0 || s.mtimeNs == f.mtimeNs else { throw NestoraError(.changed, "\(rel) was modified since the scan. Scan again.") }
+            }
         }
         for o in ops { try check(o.src) }
         let moving = Set(ops.map { $0.src.lowercased() })

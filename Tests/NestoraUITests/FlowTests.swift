@@ -16,11 +16,11 @@ import SwiftUI
 
     func testSixStepsThenUndo() throws {
         let (m, root) = try open(), before = Doctor.treeHash(root)
-        XCTAssertEqual(m.tab, .actions); XCTAssertEqual(m.plan?.items.count, 19)
+        XCTAssertEqual(m.tab, .organize); XCTAssertEqual(m.currentSubTab, 0); XCTAssertEqual(m.plan?.items.count, 19)
         m.apply(); XCTAssertEqual(m.message?.title, "Apply", "apply needs a dry run"); m.message = nil; XCTAssertEqual(Doctor.treeHash(root), before)
         m.dryRun(); XCTAssertEqual(m.message?.title, "Dry run", "a dry run needs a hash"); m.message = nil
         XCTAssertTrue(m.key("v", shift: false)); XCTAssertTrue(m.reviewing); XCTAssertTrue(m.key("a", shift: true)); XCTAssertEqual(m.plan?.count(.accepted), 19)
-        XCTAssertTrue(m.key("h", shift: false)); XCTAssertFalse(m.reviewing); m.dryRun(); wait(m); XCTAssertEqual(m.tab, .dryRun); XCTAssertFalse(m.copyMode, "tidy changes the folder in place")
+        XCTAssertTrue(m.key("h", shift: false)); XCTAssertFalse(m.reviewing); m.dryRun(); wait(m); XCTAssertEqual(m.tab, .organize); XCTAssertEqual(m.currentSubTab, 2); XCTAssertFalse(m.copyMode, "tidy changes the folder in place")
         XCTAssertEqual(Doctor.treeHash(root), before)
         m.apply(); wait(m); XCTAssertEqual(m.message?.title, "Applied"); m.message = nil; XCTAssertNotEqual(Doctor.treeHash(root), before); XCTAssertEqual(m.plan?.items.count, 0, "nothing left to tidy")
         m.askUndo(nil); XCTAssertNotNil(m.form); m.form = nil; m.undo(); wait(m); XCTAssertNil(m.message?.text); XCTAssertEqual(Doctor.treeHash(root), before)

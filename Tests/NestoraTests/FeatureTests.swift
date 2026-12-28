@@ -46,8 +46,8 @@ final class FeatureTests: TreeCase {
 
     // MARK: models are local, optional and never downloaded
     func testCloudAddressesAreRefused() {
-        for u in ["https://api.openai.com/v1", "https://api.x.ai", "http://example.com", "http://8.8.8.8:11434", "https://something.azure.com", "ftp://127.0.0.1", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://[2001:db8::1]:80", ""] { refuses(u) { try LocalOnly.check(u) }; refuses(u) { _ = try ModelServer(api: .ollama, root: u, name: "x") } }
-        for u in ["http://127.0.0.1:11434", "http://localhost:1234", "http://[::1]:11434", "http://192.168.7.9:8080", "http://10.1.2.3", "http://studio.local:1234"] { XCTAssertNoThrow(try LocalOnly.check(u), u) }
+        for u in ["https://api.openai.com/v1", "https://api.x.ai", "http://example.com", "http://8.8.8.8:11434", "http://192.0.2.9:8080", "https://something.azure.com", "ftp://127.0.0.1", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://[2001:db8::1]:80", ""] { refuses(u) { try LocalOnly.check(u) }; refuses(u) { _ = try ModelServer(api: .ollama, root: u, name: "x") } }
+        for u in ["http://127.0.0.1:11434", "http://localhost:1234", "http://[::1]:11434", "http://127.0.0.2:8080", "http://10.1.2.3", "http://studio.local:1234"] { XCTAssertNoThrow(try LocalOnly.check(u), u) }
     }
     func testNoServerMeansRulesAndGuidance() throws {
         try DemoTree.makeSample(root); let s = settings; ollama(s, "http://127.0.0.1:9")

@@ -1,28 +1,30 @@
-// The menu bar.
+// The menu bar and keyboard shortcuts: Cmd+1–6 tabs, Option+1–3 sub-pills, Cmd+Option+S folder rail.
 import SwiftUI
-import NestoraCore
 
 public struct NestoraCommands: Commands {
     @ObservedObject var m: AppModel
     public init(_ m: AppModel) { self.m = m }
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Open Folder…") { m.chooseFolder() }.keyboardShortcut("o").disabled(!m.idle)
-            Button("Try the Sample Folder") { m.trySample() }.disabled(!m.idle)
+            Button("Open folder…") { m.chooseFolder() }.keyboardShortcut("o", modifiers: .command)
+            Button("Rescan") { m.rescan() }.keyboardShortcut("r", modifiers: .command).disabled(!m.ready)
             Divider()
-            Button("Load Session…") { m.openSession() }.disabled(!m.idle)
-            Button("Save Session…") { m.saveSession() }.keyboardShortcut("s").disabled(!m.ready)
+            Button("Open Review Sheet") { m.reviewing = true }.keyboardShortcut("v", modifiers: .command).disabled(m.plan == nil)
+            Button("Toggle Folder Rail") { m.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
         }
-        CommandGroup(replacing: .appSettings) { Button("Settings…") { m.tab = .settings }.keyboardShortcut(",") }
-        CommandMenu("Folder") {
-            Button("Rescan") { m.rescan() }.keyboardShortcut("r").disabled(m.ws == nil || !m.idle)
-            Button("Review Changes") { m.review() }.disabled(m.plan?.items.isEmpty ?? true)
-            Button("Generate Proposals") { m.generate() }.disabled(!m.ready)
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo last apply") { m.undo() }.keyboardShortcut("z", modifiers: .command).disabled(!m.idle || m.snap.history.first { !$0.undone } == nil)
+        }
+        CommandMenu("Navigate") {
+            ForEach(Array(Tab.allCases.enumerated()), id: \.element) { i, t in
+                Button(t.title) { m.selectTab(t) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
             Divider()
-            Button("Undo Latest Change…") { m.askUndo(nil) }.disabled(!m.ready)
+            ForEach(0..<3, id: \.self) { i in
+                Button("Sub-view \(i + 1)") { m.selectSubTab(i) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .option)
+            }
+            Divider()
+            Button("Stop") { m.busy?.cancel() }.keyboardShortcut(.cancelAction).disabled(m.idle)
         }
-        CommandMenu("Go") { ForEach(Array(Tab.allCases.enumerated()), id: \.offset) { i, t in if i < 9 { Button(t.rawValue.capitalized) { m.tab = t }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)"))) } else { Button(t.rawValue.capitalized) { m.tab = t } } } }
-        CommandGroup(replacing: .help) { Button("Search Words") { m.tab = .search }; Button("Check This Mac") { m.doctor() } }
     }
 }
-extension AppModel { public var working: Bool { busy != nil } }

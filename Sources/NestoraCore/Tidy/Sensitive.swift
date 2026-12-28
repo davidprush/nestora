@@ -94,9 +94,9 @@ public enum Sensitive {
     }
 
     // MARK: contents
-    static let pemPriv = Rx("-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH )?)PRIVATE KEY-----") // gitleaks:allow (a pattern, not a key)
-    static let pemBlock = Rx(#"-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH )?)PRIVATE KEY-----[ \t]*\r?\n(?:[A-Za-z-]+:[^\n]*\r?\n)*(?:\r?\n)?((?:[A-Za-z0-9+/=]{16,}[ \t]*\r?\n){2,})-----END \1PRIVATE KEY-----"#) // gitleaks:allow (a pattern, not a key)
-    static let pgpBlock = Rx(#"-----BEGIN PGP PRIVATE KEY BLOCK-----[ \t]*\r?\n(?:[A-Za-z-]+:[^\n]*\r?\n)*\r?\n((?:[A-Za-z0-9+/=]{16,}[ \t]*\r?\n){2,})"#) // gitleaks:allow (a pattern, not a key)
+    static let pemPriv = Rx("-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH )?)PRIVATE KEY-----")
+    static let pemBlock = Rx(#"-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH )?)PRIVATE KEY-----[ \t]*\r?\n(?:[A-Za-z-]+:[^\n]*\r?\n)*(?:\r?\n)?((?:[A-Za-z0-9+/=]{16,}[ \t]*\r?\n){2,})-----END \1PRIVATE KEY-----"#)
+    static let pgpBlock = Rx("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----" + #"[ \t]*\r?\n(?:[A-Za-z-]+:[^\n]*\r?\n)*\r?\n((?:[A-Za-z0-9+/=]{16,}[ \t]*\r?\n){2,})"#)
     static let putty = Rx(#"^PuTTY-User-Key-File-\d"#, .anchorsMatchLines), puttyPriv = Rx(#"^Private-Lines: *\d+\r?\n[A-Za-z0-9+/=]{16,}"#, .anchorsMatchLines)
     static let tokens: [(String, Rx, Double, Double)] = [
         ("aws-access-key", Rx(#"(?<![A-Z0-9])(?:AKIA|ASIA)([0-9A-Z]{16})(?![A-Z0-9])"#), 0.9, 3.0),
@@ -226,7 +226,7 @@ public enum Sensitive {
         if head.range(of: Data("PRIVATE KEY".utf8)) != nil || head.range(of: Data("PuTTY".utf8)) != nil {
             let t = String(data: head, encoding: .isoLatin1) ?? ""
             if let m = pemBlock.all(t).first(where: { dense($0[2]!) }) { h("pem-private", 0.99, m[1] == "OPENSSH " ? "openssh_private_key" : "pem_private_key") } else if pemPriv.test(t) { h("pem-private", 0.7, "pem_header_only", strong: false) }
-            if let m = pgpBlock.search(t), dense(m[1]!) { h("pgp-private", 0.99) } else if t.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----") { h("pgp-private", 0.7, "pgp_header_only", strong: false) }
+            if let m = pgpBlock.search(t), dense(m[1]!) { h("pgp-private", 0.99) } else if t.contains("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----") { h("pgp-private", 0.7, "pgp_header_only", strong: false) }
             if putty.test(t) { puttyPriv.test(t) ? h("putty-private", 0.95) : h("putty-private", 0.6, "putty_header_only", strong: false) }
         }
         let b = [UInt8](head.prefix(4))

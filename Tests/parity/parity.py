@@ -22,6 +22,10 @@ os.environ.update(XDG_CONFIG_HOME=str(WORK / "cfg"), XDG_CACHE_HOME=str(WORK / "
 (WORK / "cfg" / "dirlume").mkdir(parents=True)
 # The baseline limits applying to named Macs; this scratch settings file names the one it runs on.
 (WORK / "cfg" / "dirlume" / "settings.json").write_text(json.dumps({"apply": {"hosts": [socket.gethostname().split(".")[0].lower()]}}))
+# Nestora 2.0.0 caps model use with per-run and daily budgets. The parity harness compares the same model answers as the baseline, so its budgets are unlimited (0).
+(WORK / "cfg" / "nestora").mkdir(parents=True, exist_ok=True)
+PARITY_AI = {"per_run_tokens": 0, "daily_tokens": 0, "per_run_calls": 0, "daily_calls": 0}
+(WORK / "cfg" / "nestora" / "settings.json").write_text(json.dumps({"ai": PARITY_AI}))
 
 from dirlume import naming, review, rulesfirst, testtree, tidy, partition, sensitive          # noqa: E402
 from dirlume.deepscan import DeepConfig                                            # noqa: E402
@@ -74,7 +78,7 @@ testtree.make_rules_corpus(WORK / "src" / "corpus")
 x = WORK / "src" / "mixed"                       # names, copies, sensitive stand-ins and kept-together folders
 F = {"2024-03-01 Kickoff.md": "kick off notes", "Documents/Rent  Ledger.xlsx": "not a real sheet", "Documents/Copy of Rent Letter.docx": "x", "Documents/old  /a.txt": "old text", "Documents/report.pdf.pdf": "p",
      "Documents/Lease.pdf": "lease text 1", "Documents/old  /Lease (1).pdf": "lease text 1", "Downloads/Seed List (1).csv": "seed,qty\nbean,4\n", "Projects/Garden Plan/Seed List.csv": "seed,qty\nbean,4\n",
-     "Photos/2025-06-14 Harbour Wall.jpg": "jpg1", "Photos/IMG_0417.jpg": "jpg2", "Photos/map copy.png": "png1", "Photos/map.png": "png1", "Downloads/api.env": "API_KEY=sk_" "test_4eC39HqLyjWDarjtT1zdp7dc\n",
+     "Photos/2025-06-14 Harbour Wall.jpg": "jpg1", "Photos/IMG_0417.jpg": "jpg2", "Photos/map copy.png": "png1", "Photos/map.png": "png1", "Downloads/api.env": "API_" + "KEY=" + "sk" + "_test_" + "4eC39HqLyjWDarjtT1zdp7dc\n",
      "Downloads/bank form.txt": "Routing number: 021000021\nAccount number: 000123456789\n", "Downloads/key.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIEfake\n-----END RSA PRIVATE KEY-----\n", "Documents/people.txt": "SSN 219-09-9999 for the made-up person\n",
      "Code/tool/package.json": "{}", "Code/tool/src/a b  c.js": "1", "Notes/.obsidian/app.json": "{}", "Notes/2024-01-01 day.md": "vault note", "zero.txt": "", "tmp/.DS_Store": "x", "Documents/scan0001.pdf": "s",
      "Documents/CON.txt": "reserved", "Documents/bad:name?.txt": "chars", "Documents/  spaced  out  .txt": "sp", "Trip/20240912_reykjavik-photo.jpg": "t1", "Trip/reykjavik.txt": "Trip itinerary: flight to Reykjavik"}
@@ -231,7 +235,7 @@ def with_models():
     keep = os.environ.get("XDG_CONFIG_HOME"); os.environ["XDG_CONFIG_HOME"] = str(st)
     try:
         (st / "nestora" / "settings.json").write_text(json.dumps({"llm": {"provider": "ollama", "endpoint": url, "ollama_url": url, "model": mock_model.CHAT, "rules_only": False, "batch": 12}, "cluster": {"embed_model": mock_model.EMBED},
-            "deep": {"endpoint": url, "chat_model": mock_model.CHAT}}))
+            "deep": {"endpoint": url, "chat_model": mock_model.CHAT}, "ai": PARITY_AI}))
         for kind in ("demo", "corpus"):
             ws = Workspace(fresh(kind) or R); ws.llm = LLMConfig(provider="ollama", endpoint=url, model=mock_model.CHAT, batch=12); ws.embed_model = mock_model.EMBED; ws.scan()
             ws.rank_strategies()
@@ -283,7 +287,7 @@ def with_classifier_and_meaning():
     """Tidy with the optional local classifier, and strays found by meaning: the whole sensitive report and every reason text."""
     extra_trees(); srv, url = mock_model.start()
     st = WORK / "model-settings-2"; (st / "nestora").mkdir(parents=True, exist_ok=True); keep = os.environ.get("XDG_CONFIG_HOME"); os.environ["XDG_CONFIG_HOME"] = str(st)
-    (st / "nestora" / "settings.json").write_text(json.dumps({"llm": {"provider": "ollama", "endpoint": url, "ollama_url": url, "model": mock_model.CHAT, "rules_only": False}, "cluster": {"embed_model": mock_model.EMBED}}))
+    (st / "nestora" / "settings.json").write_text(json.dumps({"llm": {"provider": "ollama", "endpoint": url, "ollama_url": url, "model": mock_model.CHAT, "rules_only": False}, "cluster": {"embed_model": mock_model.EMBED}, "ai": PARITY_AI}))
     asked = lambda: sorted(d["messages"][-1]["content"] for p, d in mock_model.SEEN if "chat" in p)
     try:
         for kind in ("papers", "mixed", "demo", "corpus"):

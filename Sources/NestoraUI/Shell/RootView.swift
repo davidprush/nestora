@@ -1,4 +1,5 @@
-// The window: title bar, tabs, folder tree, status row, the chosen tab, and the status bar.
+// The window: unified compact chrome, 6 condensed tabs, 212 pt auto-hiding virtualized folder rail, sub-pill strip, and status bar.
+// Preserves 89e7725's exact Dark/Light blurred-transparency palette, colors, and interface background.
 import SwiftUI
 import NestoraCore
 
@@ -10,18 +11,19 @@ public struct RootView: View {
         let p = m.palette
         let _ = (Look.mac = p.mac)
         VStack(spacing: 0) {
-            TitleBar(m: m, lights: lights)
-            Header(m: m)
+            UnifiedTopBar(m: m, lights: lights)
             HStack(spacing: 0) {
-                Sidebar(m: m).frame(width: 262)
-                p.bd.frame(width: 1)
+                if m.showSidebar {
+                    Sidebar(m: m).frame(width: 212)
+                    p.bd.frame(width: 0.5)
+                }
                 VStack(spacing: 0) {
-                    HStack(spacing: 9) { Strip(m: m) }.padding(.horizontal, 13).frame(height: 43)
-                    p.bd.frame(height: 1)
-                    page.padding(.horizontal, 13).padding(.vertical, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    HStack(spacing: 8) { Strip(m: m) }.padding(.horizontal, 12).frame(height: 40)
+                    p.bd.frame(height: 0.5)
+                    page.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            StatusBar(m: m)
+            StatusBar(m: m, progress: m.progress)
         }
         .background { if p.mac { ZStack { Backdrop(); p.win.opacity(p.veil) } } else { p.win } }
         .background { WindowGlass(mac: p.mac, opaque: p.win) }
@@ -31,31 +33,41 @@ public struct RootView: View {
         .environment(\.pal, p).foregroundStyle(p.tx).tint(p.ac).preferredColorScheme(p.mac && p.id == "light" ? .light : .dark)
         .dropDestination(for: URL.self) { u, _ in guard let f = u.first(where: \.hasDirectoryPath) else { return false }; m.openFolder(f.path); return true }
     }
+
     @ViewBuilder var page: some View {
-        if m.ws == nil && ![.settings, .naming].contains(m.tab) { FirstOpen(m: m) }
-        else {
-            switch m.tab {
-            case .actions: ActionsTab(m: m); case .space: SpaceTab(m: m); case .graph: GraphTab(m: m); case .details: DetailsTab(m: m); case .compare: CompareTab(m: m); case .dryRun: DryRunTab(m: m)
-            case .strategies: StrategiesTab(m: m); case .insights: InsightsTab(m: m); case .search: SearchTab(m: m); case .log: LogTab(m: m); case .checks: ChecksTab(m: m); case .naming: NamingTab(m: m); case .deep: DeepTab(m: m); case .settings: SettingsTab(m: m)
+        let allowWithoutFolder = m.tab == .ai || (m.tab == .rules && m.currentSubTab == 2) || (m.tab == .system && m.currentSubTab == 2)
+        if m.ws == nil && !allowWithoutFolder {
+            FirstOpen(m: m)
+        } else {
+            switch (m.tab, m.currentSubTab) {
+            // 1. Organize: Actions | Compare | Dry Run
+            case (.organize, 0): ActionsTab(m: m)
+            case (.organize, 1): CompareTab(m: m)
+            case (.organize, _): DryRunTab(m: m)
+            // 2. Explore: Graph & 3D | Details | Search
+            case (.explore, 0):
+                if m.explore3D { SpaceTab(m: m) } else { GraphTab(m: m) }
+            case (.explore, 1): DetailsTab(m: m)
+            case (.explore, _): SearchTab(m: m)
+            // 3. Dedupe & Clean: Duplicates | Insights | Deep Scan
+            case (.dedupe, 0): DuplicatesTab(m: m)
+            case (.dedupe, 1): InsightsTab(m: m)
+            case (.dedupe, _): DeepTab(m: m)
+            // 4. Rules & Watch: Rules | Watch & Sched | Naming
+            case (.rules, 0): StrategiesTab(m: m)
+            case (.rules, 1): WatchTab(m: m)
+            case (.rules, _): NamingTab(m: m)
+            // 5. AI & Budgets: Routing | Budgets & Cache | Privacy
+            case (.ai, _): AIBudgetsTab(m: m)
+            // 6. System: Activity & Undo | Checks | Settings
+            case (.system, 0): LogTab(m: m)
+            case (.system, 1): ChecksTab(m: m)
+            case (.system, _): SettingsTab(m: m)
             }
         }
     }
 }
-struct TitleBar: View {
-    @Environment(\.pal) private var p
-    @ObservedObject var m: AppModel
-    let lights: Bool
-    var body: some View {
-        ZStack {
-            p.mac ? Color.clear : p.bar
-            Text("Nestora" + (m.ws.map { " — " + $0.root.baseName } ?? "")).font(.ui(13.5, .semibold)).foregroundStyle(p.t2)
-            HStack(spacing: 6) {
-                if lights { HStack(spacing: 9) { ForEach([0xff5f57, 0xfebc2e, 0x28c840], id: \.self) { c in Circle().fill(Color(red: Double(c >> 16) / 255, green: Double(c >> 8 & 255) / 255, blue: Double(c & 255) / 255)).frame(width: 12, height: 12) } }.padding(.leading, 16) }
-                Spacer()
-            }.padding(.trailing, 12)
-        }.frame(height: 33).overlay(alignment: .bottom) { p.bd.frame(height: 1).offset(y: 1) }.padding(.bottom, 1)
-    }
-}
+
 struct Logo: View {
     @Environment(\.pal) private var p
     var body: some View {
@@ -66,33 +78,80 @@ struct Logo: View {
             var a = Path(); a.addLines([.init(x: 7, y: 12), .init(x: 16, y: 12), .init(x: 19, y: 15), .init(x: 33, y: 15), .init(x: 33, y: 32), .init(x: 7, y: 32)]); a.closeSubpath()
             var b = Path(); b.addLines([.init(x: 12, y: 19), .init(x: 18, y: 19), .init(x: 20, y: 21), .init(x: 28, y: 21), .init(x: 28, y: 28), .init(x: 12, y: 28)]); b.closeSubpath()
             c.stroke(a, with: .color(p.ac), lineWidth: 2); c.stroke(b, with: .color(p.cy), lineWidth: 2); c.fill(Path(CGRect(x: 18, y: 23.5, width: 4.5, height: 2.6)), with: .color(p.am))
-        }.frame(width: 40, height: 40).accessibilityHidden(true)
+        }.frame(width: 26, height: 26).accessibilityHidden(true)
     }
 }
-struct Header: View {
+
+/// Keynora-tightened unified top bar (48 pt + 40 pt sub-pill strip = 88 pt total chrome).
+struct UnifiedTopBar: View {
     @Environment(\.pal) private var p
     @ObservedObject var m: AppModel
+    let lights: Bool
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
+            if lights {
+                HStack(spacing: 7) {
+                    ForEach([0xff5f57, 0xfebc2e, 0x28c840], id: \.self) { c in
+                        Circle().fill(Color(red: Double(c >> 16) / 255, green: Double(c >> 8 & 255) / 255, blue: Double(c & 255) / 255)).frame(width: 11, height: 11)
+                    }
+                }.padding(.leading, 4)
+            }
             Logo()
-            VStack(alignment: .leading, spacing: 0) { Text("Nestora").font(.ui(22, .bold)).kerning(-0.4); Note("File organizer") }.fixedSize().frame(width: 118, alignment: .leading)
-            ViewThatFits(in: .horizontal) { tabs(12.5, 10); tabs(12, 7.5); tabs(11, 5); tabs(10, 3) }.frame(maxWidth: .infinity)
-            VStack(alignment: .trailing, spacing: 1) { Text("MODEL").font(.mono(11.5, .semibold)).foregroundStyle(p.mu); HStack(spacing: 5) { Dot(.good); Text(m.modelName).font(.ui(13, .bold)).lineLimit(1) } }.frame(width: 104, alignment: .trailing)
-        }.padding(.horizontal, 16).frame(height: 59).overlay(alignment: .bottom) { p.bd.frame(height: 1).offset(y: 1) }.padding(.bottom, 1)
-    }
-    func tabs(_ size: CGFloat, _ pad: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Tab.allCases, id: \.self) { t in
-                if t == .checks { p.bs.frame(width: 1, height: 20).padding(.horizontal, 4) }
-                Button { m.tab = t; if t == .settings, !m.checked, m.stand == nil { m.checkServers() } } label: {
-                    Text(p.mac ? t.title : t.rawValue).font(p.mac ? .ui(size, m.tab == t ? .semibold : .regular) : .mono(size, .semibold)).foregroundStyle(p.mac && m.tab == t ? .white : m.tab == t ? p.ac : p.t2).fixedSize().padding(.horizontal, pad).padding(.vertical, 8)
-                        .background { if p.mac && m.tab == t { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(p.ac) } }
-                        .overlay(alignment: .bottom) { if m.tab == t && !p.mac { p.ac.frame(height: 3) } }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(m.tab == t ? [.isSelected] : []).accessibilityIdentifier("tab-\(t.rawValue)")
+            Text("Nestora" + (m.ws.map { " — " + $0.root.baseName } ?? ""))
+                .font(.ui(14, .semibold))
+                .foregroundStyle(p.tx)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(minWidth: 110, maxWidth: 210, alignment: .leading)
+            Spacer(minLength: 8)
+            HStack(spacing: 3) {
+                ForEach(Array(Tab.allCases.enumerated()), id: \.element) { idx, t in
+                    Button { m.selectTab(t) } label: {
+                        Text(p.mac ? t.title : t.rawValue)
+                            .font(p.mac ? .ui(12.5, m.tab == t ? .semibold : .medium) : .mono(11.5, .semibold))
+                            .foregroundStyle(p.mac && m.tab == t ? .white : m.tab == t ? p.ac : p.t2)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background {
+                                if p.mac && m.tab == t {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(p.ac)
+                                }
+                            }
+                            .overlay(alignment: .bottom) { if m.tab == t && !p.mac { p.ac.frame(height: 2.5) } }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(t.title) (⌘\(idx + 1))")
+                    .accessibilityAddTraits(m.tab == t ? [.isSelected] : [])
+                    .accessibilityIdentifier("tab-\(t.rawValue)")
+                }
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(p.mac ? p.sf.opacity(0.55) : p.dim))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(p.bd, lineWidth: 0.5))
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Button { m.toggleSidebar() } label: {
+                    Text(m.showSidebar ? "Rail On" : "Rail Hidden")
+                        .font(.mono(10.5, .medium))
+                        .foregroundStyle(p.t2)
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(p.sf.opacity(0.5)))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.bd, lineWidth: 0.5))
+                }.buttonStyle(.plain).help("Toggle Folder Rail (⌘⌥S)")
+                let snap = m.aiBudgetSnapshot
+                Pill(snap.runTokens == 0 ? .good : .accent, "\(snap.runTokens) tok · \(m.modelName)")
             }
         }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(p.mac ? Color.clear : p.bar)
+        .overlay(alignment: .bottom) { p.bd.frame(height: 0.5) }
     }
 }
+
+/// Scalable virtualized folder rail (212 pt, auto-hides on tabs 4–6, zero 4k cap).
 struct Sidebar: View {
     @Environment(\.pal) private var p
     @ObservedObject var m: AppModel
@@ -103,13 +162,14 @@ struct Sidebar: View {
         var out: [RowItem] = []
         let f = m.filter.trimmed.lowercased()
         func walk(_ n: FolderNode, _ d: Int) {
-            if out.count > 4000 { return }
             let isOpen = m.open.contains(n.path) || !f.isEmpty
             let at = out.count
             out.append(.init(id: "d" + n.path, depth: d, name: n.name, count: n.count, open: n.folders.isEmpty && n.files.isEmpty ? nil : isOpen, pick: .folder(n.path)))
             if isOpen {
-                n.folders.forEach { walk($0, d + 1) }
-                for x in n.files where f.isEmpty || x.name.lowercased().contains(f) { out.append(.init(id: "f" + x.id, depth: d + 1, name: x.name, count: nil, open: nil, pick: .file(x.id))) }
+                for child in n.folders { walk(child, d + 1) }
+                for x in n.files where f.isEmpty || x.name.lowercased().contains(f) {
+                    out.append(.init(id: "f" + x.id, depth: d + 1, name: x.name, count: nil, open: nil, pick: .file(x.id)))
+                }
             }
             if !f.isEmpty, out.count == at + 1, !n.name.lowercased().contains(f) { out.removeLast() }
         }
@@ -119,55 +179,109 @@ struct Sidebar: View {
     var foot: String {
         guard let t = m.snap.tree else { return "" }
         if m.showProposal, let c = m.snap.chosen, let s = m.snap.measures[c] { return "\(t.files.count) files · \(s.folders) folders\n\(s.moved) moved · \(t.files.count - s.moved) stay" }
-        return "\(t.files.count) files · \(t.dirs.count) folders · \(sizeText(t.totalSize))\n\(t.bundles.count) kept-together folder\(t.bundles.count == 1 ? "" : "s")"
+        return "\(t.files.count) files · \(t.dirs.count) folders · \(sizeText(t.totalSize))\n\(t.bundles.count) protected bundle\(t.bundles.count == 1 ? "" : "s")"
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack { Text("FOLDER").font(.mono(11.5, .semibold)).foregroundStyle(p.ac); Spacer(); if m.snap.tree != nil { Segments(["CURRENT", "PROPOSAL"], m.showProposal ? 1 : 0) { i in if i == 1, m.snap.chosen == nil { m.message = ("Proposal", "There is no proposal yet. Make one on the Strategies tab, or press P.") } else { m.showProposal = i == 1; m.open.formUnion((root?.folders ?? []).prefix(5).map(\.path)) } } } }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("FOLDERS").font(.mono(10.8, .semibold)).foregroundStyle(p.ac)
+                Spacer()
+                if m.snap.tree != nil {
+                    Segments(["NOW", "PLAN"], m.showProposal ? 1 : 0) { i in
+                        if i == 1, m.snap.chosen == nil {
+                            m.message = ("Proposal", "There is no proposal yet. Make one on Rules & Watch → Rules, or press P.")
+                        } else {
+                            m.showProposal = i == 1
+                            m.open.formUnion((root?.folders ?? []).prefix(5).map(\.path))
+                        }
+                    }
+                }
+            }
             if m.snap.tree == nil {
-                Box { Text(m.busy == nil ? "No folder open.\n\nThe folder tree appears\nhere after a scan." : "Reading the folder…").font(.ui(14)).foregroundStyle(p.t2).multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                Box { Text(m.busy == nil ? "No folder open.\n\nOpen a folder to see\nthe live tree here." : "Reading the folder…").font(.ui(12.8)).foregroundStyle(p.t2).multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
-                Field("Filter this tree", text: $m.filter, icon: true, size: 12.6)
+                Field("Filter tree", text: $m.filter, icon: true, size: 12)
                 let list = rows
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(list) { r in
-                            HStack(spacing: 6) {
-                                Text(r.open == nil ? "" : r.open! ? "▼" : "▶").font(.system(size: 8)).foregroundStyle(p.ac).frame(width: 9)
-                                Text(r.name).font(.ui(13.2, r.count == nil ? .regular : .semibold)).foregroundStyle(r.count == nil ? p.t2 : p.tx).lineLimit(1).truncationMode(.middle)
+                            HStack(spacing: 5) {
+                                Text(r.open == nil ? "" : r.open! ? "▼" : "▶").font(.system(size: 7.5)).foregroundStyle(p.ac).frame(width: 9)
+                                Text(r.name).font(.ui(12.4, r.count == nil ? .regular : .semibold)).foregroundStyle(r.count == nil ? p.t2 : p.tx).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 0)
-                                if let c = r.count { Note("\(c)") }
-                            }.padding(.leading, 4 + CGFloat(r.depth) * 15).padding(.trailing, 6).frame(height: 23.5)
-                                .background(alignment: .leading) { if r.pick == m.pick { p.sel.overlay(alignment: .leading) { p.ac.frame(width: 3) } } }.contentShape(Rectangle())
-                                .onTapGesture { m.pick = r.pick; if case .folder(let f) = r.pick { if m.open.contains(f) { m.open.remove(f) } else { m.open.insert(f) } } }
+                                if let c = r.count { Text("\(c)").font(.mono(10.8)).foregroundStyle(p.mu) }
+                            }
+                            .padding(.leading, 3 + CGFloat(r.depth) * 13)
+                            .padding(.trailing, 5)
+                            .frame(height: 23)
+                            .background(alignment: .leading) { if r.pick == m.pick { p.sel.overlay(alignment: .leading) { p.ac.frame(width: 2.5) } } }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                m.pick = r.pick
+                                if case .folder(let f) = r.pick {
+                                    if m.open.contains(f) { m.open.remove(f) } else { m.open.insert(f) }
+                                }
+                            }
                         }
                     }
                 }.scrollIndicators(list.count > 22 ? .automatic : .never)
-                p.bd.frame(height: 1)
-                Text(foot).font(.mono(12)).foregroundStyle(p.t2).lineSpacing(2)
+                p.bd.frame(height: 0.5)
+                Text(foot).font(.mono(11)).foregroundStyle(p.t2).lineSpacing(1.5)
             }
-            HStack(spacing: 8) { Btn("Open folder…", "", m.ws == nil ? .primary : .plain) { m.chooseFolder() }.disabled(!m.idle); Btn("Rescan", "", wide: true) { m.rescan() }.disabled(m.ws == nil || !m.idle) }
-        }.padding(.horizontal, 12).padding(.vertical, 11).background(p.mac ? p.dim.opacity(0.35) : p.dim)
+            HStack(spacing: 6) {
+                Btn("Open…", "", m.ws == nil ? .primary : .plain) { m.chooseFolder() }.disabled(!m.idle)
+                Btn("Rescan", "", wide: true) { m.rescan() }.disabled(m.ws == nil || !m.idle)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(p.mac ? p.dim.opacity(0.35) : p.dim)
     }
 }
+
+/// Event-driven status bar observing ProgressHUD directly (zero 8.3 Hz AppModel tick storm).
 struct StatusBar: View {
     @Environment(\.pal) private var p
     @ObservedObject var m: AppModel
+    @ObservedObject var progress: ProgressHUD
     var items: [(String, String, Color)] {
-        _ = m.tick
-        let mem = m.stand?.memory ?? Memory.text, swap = m.stand?.swap ?? SwapGuard.usedMB(), id = m.plan?.report["identical"]["totals"]
-        let extra = id?["extras"].int ?? 0, copies = m.showProposal ? m.settings["apply_mode"].text != "in-place" : m.copyMode || (m.plan.map { !$0.method.isEmpty && $0.method != "rules-first" } ?? false) && m.settings["apply_mode"].text != "in-place"
-        let n = m.showProposal ? m.snap.proposals.firstIndex { $0.id == m.snap.chosen } : nil
-        let op = m.busy.map { "\($0.phase.isEmpty ? $0.name : $0.phase)\($0.total > 0 ? " \($0.done * 100 / max(1, $0.total))%" : "")" } ?? (m.ws == nil ? "waiting for a folder" : m.dry != nil ? "dry run passed" : "idle")
-        return [("MODEL", m.modelName.prefix(1).lowercased() + m.modelName.dropFirst(), p.ac), ("RAM", mem, p.ac), ("METHOD", m.ws == nil ? "–" : m.snap.algorithm, p.ac), ("NAMING", m.ws?.naming.label ?? "–", p.ac), ("SWAP", swap.map { "\(Int($0)) MB · warn +\(Int(m.settings["swap.warn_mb"].num ?? 512))" } ?? "unknown", p.gn),
-                ("IDENT", m.plan == nil ? "–" : extra == 0 ? "none" : "\(extra) extra → \(m.identical == "trash" ? "Trash" : "_Duplicates")", p.ac), ("APPLY", copies ? "copy" : "in place", p.am),
-                ("PROPOSAL", m.snap.tree == nil ? "–" : m.part.map { "part \($0)" } ?? n.map { "\(nick(m.snap.proposals[$0])) \($0 + 1)/\(m.snap.proposals.count)" } ?? "tidy", p.ac), ("PENDING", "\(m.plan?.count(.pending) ?? 0)", p.am), ("OP", op, p.ac)]
+        let mem = m.stand?.memory ?? Memory.text
+        let swap = m.stand?.swap ?? SwapGuard.usedMB()
+        let id = m.plan?.report["identical"]["totals"]
+        let extra = id?["extras"].int ?? 0
+        let copies = m.showProposal ? m.settings["apply_mode"].text != "in-place" : m.copyMode || (m.plan.map { !$0.method.isEmpty && $0.method != "rules-first" } ?? false) && m.settings["apply_mode"].text != "in-place"
+        let op = progress.snapshot?.summary ?? (m.ws == nil ? "waiting for a folder" : m.dry != nil ? "dry run passed" : "idle")
+        return [
+            ("MODEL", m.modelName, p.ac),
+            ("RAM", mem, p.ac),
+            ("SWAP", swap.map { "\(Int($0)) MB" } ?? "unknown", p.gn),
+            ("WATCH", m.isWatching ? "\(m.watchBackend) active" : "off", m.isWatching ? p.gn : p.mu),
+            ("CONFLICT", m.conflictPolicy.shortLabel, p.am),
+            ("IDENT", m.plan == nil ? "–" : extra == 0 ? "none" : "\(extra) extra → \(m.identical == "trash" ? "Trash" : "_Duplicates")", p.ac),
+            ("APPLY", copies ? "copy" : "in place", p.am),
+            ("PENDING", "\(m.plan?.count(.pending) ?? 0)", p.am),
+            ("OP", op, p.ac),
+        ]
     }
     var body: some View {
-        HStack(spacing: 15) { ForEach(items.indices, id: \.self) { i in let x = items[i]; HStack(spacing: 5) { Text(x.0).font(.mono(11.8, .bold)).foregroundStyle(x.2); Text(x.1).font(.mono(11.8)).foregroundStyle(p.t2) }.lineLimit(1).fixedSize() } }
-            .padding(.horizontal, 14).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).frame(height: 31).background(p.mac ? Color.clear : p.bar).clipped().overlay(alignment: .top) { p.bd.frame(height: 1) }.padding(.top, 1)
+        HStack(spacing: 13) {
+            ForEach(items.indices, id: \.self) { i in
+                let x = items[i]
+                HStack(spacing: 4) {
+                    Text(x.0).font(.mono(11, .bold)).foregroundStyle(x.2)
+                    Text(x.1).font(.mono(11)).foregroundStyle(p.t2)
+                }.lineLimit(1).fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .frame(height: 28)
+        .background(p.mac ? Color.clear : p.bar)
+        .clipped()
+        .overlay(alignment: .top) { p.bd.frame(height: 0.5) }
     }
 }
+
 enum Memory {
     static var text: String {
         var s = vm_statistics64(), n = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)

@@ -3,15 +3,57 @@
 import SwiftUI
 import NestoraCore
 
-enum Tab: String, CaseIterable { case actions = "ACTIONS", space = "3D", graph = "GRAPH", details = "DETAILS", compare = "COMPARE", dryRun = "DRY RUN", strategies = "STRATEGIES", insights = "INSIGHTS", search = "SEARCH", log = "LOG", checks = "CHECKS", naming = "NAMING", deep = "DEEP SCAN", settings = "SETTINGS" }
-extension Tab {
-    /// The tab names as the new Dark and Light looks show them.
+public enum Tab: String, CaseIterable, Hashable {
+    case organize = "ORGANIZE"
+    case explore = "EXPLORE"
+    case dedupe = "DEDUPE"
+    case rules = "RULES"
+    case ai = "AI"
+    case system = "SYSTEM"
+}
+public extension Tab {
     var title: String {
         switch self {
-        case .actions: "Actions"; case .space: "3D"; case .graph: "Graph"; case .details: "Details"; case .compare: "Compare"; case .dryRun: "Dry run"; case .strategies: "Strategies"
-        case .insights: "Insights"; case .search: "Search"; case .log: "Log"; case .checks: "Checks"; case .naming: "Naming"; case .deep: "Deep scan"; case .settings: "Settings"
+        case .organize: "Organize"
+        case .explore: "Explore"
+        case .dedupe: "Dedupe & Clean"
+        case .rules: "Rules & Watch"
+        case .ai: "AI & Budgets"
+        case .system: "System"
         }
     }
+    var shortTitle: String {
+        switch self {
+        case .organize: "Organize"
+        case .explore: "Explore"
+        case .dedupe: "Dedupe"
+        case .rules: "Rules"
+        case .ai: "AI"
+        case .system: "System"
+        }
+    }
+    var subTabs: [String] {
+        switch self {
+        case .organize: ["Actions", "Compare", "Dry Run"]
+        case .explore: ["Graph & 3D", "Details", "Search"]
+        case .dedupe: ["Duplicates", "Insights", "Deep Scan"]
+        case .rules: ["Rules", "Watch & Sched", "Naming"]
+        case .ai: ["Routing", "Budgets & Cache", "Privacy"]
+        case .system: ["Activity & Undo", "Checks", "Settings"]
+        }
+    }
+    var showsSidebarByDefault: Bool {
+        switch self {
+        case .organize, .explore, .dedupe: true
+        case .rules, .ai, .system: false
+        }
+    }
+}
+
+/// Isolated progress publisher so long tasks update only the status bar (<= 4 Hz, event-driven), never triggering full-UI 8.3 Hz tick storms.
+@MainActor public final class ProgressHUD: ObservableObject {
+    @Published public var snapshot: ProgressSnapshot?
+    public init() {}
 }
 enum Pick: Equatable { case none, file(String), folder(String) }
 
@@ -25,7 +67,10 @@ struct FormField { var label: String, value = "", options: [(String, String)] = 
 struct Form { var title: String, note = "", text = "", fields: [FormField] = [], ok = "Save", danger = false, action: ([String]) throws -> Void }
 
 @MainActor public final class AppModel: ObservableObject {
-    @Published var tab = Tab.actions
+    @Published public var tab = Tab.organize
+    @Published public var subTab: [Tab: Int] = [:]
+    @Published public var sidebarOverride: Bool? = nil
+    @Published public var explore3D = false
     @Published var palette: Palette
     /// The saved theme choice: system, dark, light, huddy or huddy-slate.
     @Published var themeChoice: String
@@ -43,7 +88,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     @Published var filter = ""
     @Published var open: Set<String> = [""]
     @Published var busy: Operation?
-    @Published var tick = 0
+    public let progress = ProgressHUD()
     @Published var log: [LogEntry] = []
     @Published var query = ""
     @Published var hits: [FileNode] = []
@@ -76,7 +121,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     var now: Date { fixedNow ?? Date() }
     var fixedNow: Date?
     private let queue = DispatchQueue(label: "nestora.work", qos: .userInitiated)
-    private var timer: Timer?, watcher: Watcher?
+    private var watcher: Watcher?
 
     public init(settings: Settings = Settings()) {
         self.settings = settings
@@ -93,19 +138,65 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
 
     // MARK: running work
     var idle: Bool { busy == nil }
+    public var working: Bool { !idle }
     var ready: Bool { idle && snap.tree != nil }
+    public var currentSubTab: Int { subTab[tab] ?? 0 }
+    public func selectTab(_ t: Tab, sub: Int? = nil) {
+        tab = t
+        if let sub { subTab[t] = max(0, min(t.subTabs.count - 1, sub)) }
+        if t == .system, currentSubTab == 2, !checked, stand == nil { checkServers() }
+    }
+    public func selectSubTab(_ i: Int) {
+        let clamped = max(0, min(tab.subTabs.count - 1, i))
+        subTab[tab] = clamped
+        if tab == .system, clamped == 2, !checked, stand == nil { checkServers() }
+    }
+    public var showSidebar: Bool { sidebarOverride ?? tab.showsSidebarByDefault }
+    public func toggleSidebar() { sidebarOverride = !showSidebar }
+    public var conflictPolicy: ConflictPolicy {
+        ConflictPolicy.parse(settings["conflict_policy"].text)
+    }
+    public func setConflictPolicy(_ policy: ConflictPolicy) {
+        settings.set("conflict_policy", .string(policy.rawValue))
+        objectWillChange.send()
+    }
+    public var aiBudgetConfig: AIBudgetConfig { AIBudgetConfig.from(settings) }
+    public var aiBudgetSnapshot: AIBudgetSnapshot { ws?.aiBudget.snapshot ?? AIBudgetManager(config: aiBudgetConfig).snapshot }
+    public var aiCacheCount: Int { ws?.aiCache?.count ?? 0 }
+    public func clearAICache() {
+        ws?.aiCache?.clear()
+        activity.add(.info, "Cleared AI content-hash cache.")
+        objectWillChange.send()
+    }
+    public func setAIConfig(_ key: String, _ value: JSON) {
+        settings.set("ai." + key, value)
+        ws?.aiBudget.config = AIBudgetConfig.from(settings)
+        objectWillChange.send()
+    }
+    public func applyConfidenceGateToPlan() {
+        guard let p = plan else { return }
+        let gate = ConfidenceGate(config: aiBudgetConfig)
+        let res = gate.apply(to: p)
+        try? p.save()
+        activity.add(.info, "Confidence gate: \(res.autoAccepted) auto-accepted, \(res.routedToReview) routed to Review, \(res.held) held.")
+        objectWillChange.send()
+    }
+    public var isWatching: Bool { watcher?.isWatching ?? false }
+    public var watchBackend: String { watcher?.backend ?? "FSEvents" }
     func run(_ name: String, _ work: @escaping (Workspace, Operation) throws -> Void, then: (() -> Void)? = nil) {
         guard idle, let ws else { return }
         let op = Operation(name), log = activity
         busy = op
-        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick += 1 } }
+        let hud = progress
+        hud.snapshot = op.snapshot
+        op.onProgress = { snap in DispatchQueue.main.async { hud.snapshot = snap } }
         nonisolated(unsafe) let w = ws, job = work
         queue.async {
             var failure: Error?
             do { try job(w, op) } catch { failure = error }
             nonisolated(unsafe) let s = AppModel.snapshot(w), plan = w.plan
             DispatchQueue.main.async {
-                self.timer?.invalidate(); self.timer = nil; self.busy = nil
+                op.onProgress = nil; hud.snapshot = nil; self.busy = nil
                 self.snap = s; self.plan = plan; self.forgetStale()
                 if let f = failure {
                     let stopped = (f as? NestoraError)?.kind == .cancelled
@@ -159,7 +250,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
             try w.scan(op)
             // A review that was left half done is picked up again; otherwise a fresh tidy plan is made.
             if let p = w.loadPlan(), p.items.contains(where: { $0.status != .pending }), FS.isDir(w.root) { w.log.add(.info, "Continuing the saved review.") } else { try w.tidy(cfg, op: op) }
-        }) { [self] in tab = .actions; open.formUnion((snap.current?.folders ?? []).prefix(4).map(\.path)); settings.addRecent(ws!.root, note: "\(snap.tree!.files.count) files · \(plan?.count(.pending) ?? 0) pending"); if settings["watch"].flag ?? false { setWatch(true) } }
+        }) { [self] in selectTab(.organize, sub: 0); open.formUnion((snap.current?.folders ?? []).prefix(4).map(\.path)); settings.addRecent(ws!.root, note: "\(snap.tree!.files.count) files · \(plan?.count(.pending) ?? 0) pending"); if settings["watch"].flag ?? false { setWatch(true) } }
     }
     public func trySample() {
         attempt("Sample folder") {
@@ -173,7 +264,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     func offerRecovery() {
         form = Form(title: "Interrupted apply", text: "An earlier apply in this folder did not finish. Nestora can put every moved file back where it was. Nothing is deleted.", ok: "Restore the folder") { [self] _ in recover() }
     }
-    func recover() { run("Recover", { w, op in for s in try Apply.recover(w.root) { w.log.add(.done, s) }; try w.scan(op) }) { [self] in tab = .log } }
+    func recover() { run("Recover", { w, op in for s in try Apply.recover(w.root) { w.log.add(.done, s) }; try w.scan(op) }) { [self] in selectTab(.system, sub: 0) } }
     func rescan() { snap.tree == nil && ws != nil ? firstScan() : tidy() }
 
     // MARK: the six steps
@@ -181,7 +272,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     func tidy(_ change: ((inout TidyConfig) -> Void)? = nil) {
         var c = tidyConfig()
         change?(&c)
-        run("Scan and tidy", { w, op in try w.scan(op); try w.tidy(c, op: op) }) { [self] in tab = tab == .checks || tab == .deep ? tab : .actions; row = 0 }
+        run("Scan and tidy", { w, op in try w.scan(op); try w.tidy(c, op: op) }) { [self] in if !(tab == .system && currentSubTab == 1) && !(tab == .dedupe && currentSubTab == 2) { selectTab(.organize, sub: 0) }; row = 0 }
     }
     enum Step: Int { case scan = 1, review, finalise, dry, apply, undo }
     var next: Step {
@@ -200,7 +291,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
         guard let p = plan, !p.hash.isEmpty else { message = ("Dry run", "Finalise the plan first (step 3)."); return }
         var out: ReviewPlan.DryRun?
         nonisolated(unsafe) let plan = p
-        run("Dry run", { _, _ in out = try plan.dryRun(plan.hash) }) { [self] in dry = out; dryHash = p.hash; copyMode = (!p.isTidy || !p.method.isEmpty) && p.method != "rules-first" && settings["apply_mode"].text != "in-place"; tab = .dryRun; activity.add(.done, "Dry run passed for plan \(short(p.hash)).") }
+        run("Dry run", { _, _ in out = try plan.dryRun(plan.hash) }) { [self] in dry = out; dryHash = p.hash; copyMode = (!p.isTidy || !p.method.isEmpty) && p.method != "rules-first" && settings["apply_mode"].text != "in-place"; selectTab(.organize, sub: 2); activity.add(.done, "Dry run passed for plan \(short(p.hash)).") }
     }
     func apply() {
         guard let p = plan, dry != nil, dryHash == p.hash else { message = ("Apply", "Run the dry run for this exact plan first (step 4)."); return }
@@ -212,10 +303,10 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
             dest = u.path
         }
         let h = p.hash, to = dest
-        run("Apply", { w, op in _ = try w.applyPlan(h, copyTo: to, op: op); if to == nil { w.plan = nil; try w.tidy(TidyConfig(settings: w.settings), op: op) } }) { [self] in dry = nil; dryHash = ""; identical = "consolidate"; tab = .actions; message = ("Applied", to == nil ? "Every change was made and written to the journal. Undo puts everything back." : "The copy is ready. The original folder is unchanged.") }
+        run("Apply", { w, op in _ = try w.applyPlan(h, copyTo: to, op: op); if to == nil { w.plan = nil; try w.tidy(TidyConfig(settings: w.settings), op: op) } }) { [self] in dry = nil; dryHash = ""; identical = "consolidate"; selectTab(.organize, sub: 0); message = ("Applied", to == nil ? "Every change was made and written to the journal. Undo puts everything back." : "The copy is ready. The original folder is unchanged.") }
     }
     func undo(_ id: String? = nil) {
-        run("Undo", { w, op in _ = try w.undo(id); w.plan = nil; try w.tidy(TidyConfig(settings: w.settings), op: op) }) { [self] in tab = .log }
+        run("Undo", { w, op in _ = try w.undo(id); w.plan = nil; try w.tidy(TidyConfig(settings: w.settings), op: op) }) { [self] in selectTab(.system, sub: 0) }
     }
     func askUndo(_ h: HistoryEntry?) {
         guard let e = h ?? snap.history.first(where: { !$0.undone && $0.mode != "copy" }) else { message = ("Undo", "There is no applied plan to undo."); return }
@@ -257,14 +348,14 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     func review() { guard plan != nil else { return }; if let p = plan, let f = p.items.firstIndex(where: { $0.status == .pending }) { row = f }; reviewing = true }
 
     // MARK: strategies and proposals
-    func propose(_ id: String, _ label: String? = nil, then: Tab? = .compare) { run("Proposal", { w, op in _ = try w.propose(id, label: label, op: op) }) { [self] in chosen(); if let t = then { tab = t } } }
+    func propose(_ id: String, _ label: String? = nil, then: Tab? = .organize) { run("Proposal", { w, op in _ = try w.propose(id, label: label, op: op) }) { [self] in chosen(); if let t = then { selectTab(t, sub: t == .organize ? 1 : nil) } } }
     func generate() { run("Proposals", { w, op in for id in ["keep", "para", "@tfidf", "chrono"] { try w.propose(id, op: op) }; w.selected = w.proposals.first { $0.origin.hasPrefix("para") }?.id ?? w.selected }) { [self] in chosen() } }
     private func chosen() { showProposal = true; graphShows = snap.chosen ?? "current"; open = [""]; if let n = snap.chosen.flatMap({ snap.nodes[$0] }) { open.formUnion(n.folders.prefix(5).map(\.path)) } }
     func choose(_ id: String) { guard idle, let ws else { return }; ws.selected = id; snap.chosen = id; chosen() }
     func removeProposal(_ id: String) { guard idle, let ws else { return }; ws.proposals.removeAll { $0.id == id }; if ws.selected == id { ws.selected = ws.proposals.first?.id }; refresh() }
     func reviewProposal() {
         guard let p = snap.proposal else { message = ("Review", "Choose a proposal first."); return }
-        run("Prepare review", { w, _ in let plan = try ReviewPlan.from(w.tree!, p, method: p.origin.isEmpty ? p.spec.key : p.origin, label: p.label); try plan.save(); w.plan = plan }) { [self] in row = 0; filterRow = 0; tab = .actions; reviewing = true }
+        run("Prepare review", { w, _ in let plan = try ReviewPlan.from(w.tree!, p, method: p.origin.isEmpty ? p.spec.key : p.origin, label: p.label); try plan.save(); w.plan = plan }) { [self] in row = 0; filterRow = 0; selectTab(.organize, sub: 0); reviewing = true }
     }
     func rank(model: Bool) { run("Rank strategies", { w, op in if model { try w.rankWithModel(op) } else { w.strategies = try Strategies.rank(w.tree!, w.facts, op: op).list } }) { [self] in ranked = true; if model, let n = ws?.notes, !n.isEmpty { message = ("Rank with a local model", n.joined(separator: "\n")) } } }
     func setAlgorithm(_ a: String) {
@@ -296,7 +387,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
     func setWatch(_ on: Bool) {
         settings.set("watch", .bool(on)); watcher?.stop(); watcher = nil
         guard on, let ws else { touch(); return }
-        let w = Watcher(ws.root)
+        let w = Watcher(ws.root, every: settings["watch_debounce_s"].num ?? 15)
         w.start { c in Task { @MainActor [weak self] in self?.suggest(c.added) } }
         watcher = w; touch()
     }
@@ -315,7 +406,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
         form = Form(title: "Split the folder into parts", text: "Each part is scanned, reviewed, applied and undone on its own. Identical files come first and folder names last.", fields: [FormField(label: "SPLIT BY", value: snap.parts?.by ?? "both", options: [("both", "Subfolder, big ones split"), ("subfolder", "Subfolder"), ("count", "Number of files")]), FormField(label: "MOST FILES", value: String(snap.parts?.maxFiles ?? settings["partition.max_files"].int ?? 50))], ok: "Build parts") { [self] v in
             guard let n = Int(v[1]) else { throw NestoraError(.invalid, "The number of files must be a whole number.") }
             guard let ws else { return }
-            try Partition.rebuild(ws.root, by: v[0], maxFiles: n).save(); refresh(); tab = .deep
+            try Partition.rebuild(ws.root, by: v[0], maxFiles: n).save(); refresh(); selectTab(.dedupe, sub: 2)
         }
     }
     func nextPart(_ id: String? = nil) {
@@ -382,7 +473,7 @@ struct Form { var title: String, note = "", text = "", fields: [FormField] = [],
         var file = path
         if file == nil { let p = NSOpenPanel(); p.allowedContentTypes = [.json]; if p.runModal() == .OK { file = p.url?.path } }
         guard let f = file else { return }
-        attempt("Load session") { let w = try Workspace.openSession(f, settings: settings); ws = w; _ = w.loadPlan(); refresh(); tab = .compare }
+        attempt("Load session") { let w = try Workspace.openSession(f, settings: settings); ws = w; _ = w.loadPlan(); refresh(); selectTab(.organize, sub: 1) }
     }
 
     // MARK: keys

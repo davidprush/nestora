@@ -108,7 +108,7 @@ extension AppModel {
             checkServers()
         }
     }
-    func testServers() { checkServers(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.tick += 1 } }
+    func testServers() { checkServers(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.objectWillChange.send() } }
     /// A rough guide from the size in the model's own name, for the memory in this Mac.
     func fits(_ n: String) -> (String, Tone) {
         let gb = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
